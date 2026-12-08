@@ -32,13 +32,14 @@ from sklearn.manifold import TSNE
 from sklearn.metrics import f1_score, precision_score, recall_score
 from sklearn.neighbors import kneighbors_graph
 
-from captum.attr import IntegratedGradients
+try:
+    from captum.attr import IntegratedGradients
+except ImportError:
+    IntegratedGradients = None
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
-import plotly.graph_objects as go
 
 from dataset import load_nc_dataset
 from data_utils import (
@@ -421,6 +422,9 @@ def compute_feature_importance_fast(
     else:
         raise ValueError("baseline_type 只能是 'zero' 或 'mean'")
 
+    if IntegratedGradients is None:
+        raise ImportError("captum is required for Integrated Gradients attribution (pip install captum).")
+
     ig = IntegratedGradients(forward_func)
 
     try:
@@ -600,41 +604,6 @@ def main():
             protocol=args.protocol,
         )
 
-    # =========================
-    # loss
-    # =========================
-    if args.dataset in MULTI_LABEL:
-        label = dataset.label
-
-        pos_counts = (label == 1).sum(dim=0).float()
-        neg_counts = (label == 0).sum(dim=0).float()
-
-        pos_weight = neg_counts / (pos_counts + 1e-8)
-
-        pos_weight[torch.isinf(pos_weight)] = 1.0
-        pos_weight[torch.isnan(pos_weight)] = 1.0
-        pos_weight = torch.clamp(pos_weight, max=50.0)
-
-        criterion = nn.BCEWithLogitsLoss(
-            pos_weight=pos_weight.to(label.device)
-        )
-
-    else:
-        label = dataset.label
-
-        num_classes = int(label.max().item() + 1)
-        class_counts = torch.bincount(label, minlength=num_classes).float()
-
-        class_weights = (1.0 / (class_counts + 1e-6)) * (
-            len(label) / num_classes
-        )
-        class_weights = class_weights.to(label.device)
-
-        print("类别样本数:", class_counts.tolist())
-        print("类别权重:", class_weights.tolist())
-
-        criterion = nn.CrossEntropyLoss(weight=class_weights)
-
     all_metrics = []
 
     save_dir = f"results/{args.dataset}"
@@ -656,6 +625,35 @@ def main():
             k: v.to(device)
             for k, v in splits[split_id].items()
         }
+
+        # Compute class weights strictly on training-split labels to avoid val/test leakage
+        train_labels = dataset.label[dataset.split_idx["train"]]
+        if args.dataset in MULTI_LABEL:
+            pos_counts = (train_labels == 1).sum(dim=0).float()
+            neg_counts = (train_labels == 0).sum(dim=0).float()
+
+            pos_weight = neg_counts / (pos_counts + 1e-8)
+            pos_weight[torch.isinf(pos_weight)] = 1.0
+            pos_weight[torch.isnan(pos_weight)] = 1.0
+            pos_weight = torch.clamp(pos_weight, max=50.0)
+
+            criterion = nn.BCEWithLogitsLoss(
+                pos_weight=pos_weight.to(train_labels.device)
+            )
+        else:
+            train_labels_long = train_labels.long()
+            num_classes = int(dataset.label.max().item() + 1)
+            class_counts = torch.bincount(train_labels_long, minlength=num_classes).float()
+
+            class_weights = (1.0 / (class_counts + 1e-6)) * (
+                len(train_labels_long) / num_classes
+            )
+            class_weights = class_weights.to(train_labels.device)
+
+            print("训练集类别样本数:", class_counts.tolist())
+            print("训练集类别权重:", class_weights.tolist())
+
+            criterion = nn.CrossEntropyLoss(weight=class_weights)
 
         model = parse_method(args, device)
 
@@ -836,14 +834,8 @@ def main():
                     f"peak_reserved={max_mem_reserved:.1f}MB"
                 )
 
-                # ======================================================
-                # 注意：
-                # 这里保留你原来的逻辑：用 test_acc 选择 best。
-                # 论文更规范的做法是改成 val_acc 或 val_f1。
-                # 如果要用 val_f1，改成：
-                # if val_f1 > best_metric.get("val/f1", -1):
-                # ======================================================
-                if test_acc > best_metric.get("test/acc", -1):
+                # Validation-only checkpoint selection & early stopping (no test-set leakage)
+                if val_acc > best_metric.get("val/acc", -1):
                     best_metric = {
                         "val/loss": metrics["val"]["loss"],
                         "val/acc": val_acc,
@@ -861,8 +853,8 @@ def main():
                     torch.save(model.state_dict(), best_ckpt_path)
 
                     print(
-                        f">> New best acc {test_acc:.4%} "
-                        f"at epoch {epoch}, checkpoint saved."
+                        f">> New best val_acc {val_acc:.4%} "
+                        f"(test_acc={test_acc:.4%}) at epoch {epoch}, checkpoint saved."
                     )
 
                     patience = 0

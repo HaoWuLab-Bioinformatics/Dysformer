@@ -1231,8 +1231,11 @@ class HConstructor(nn.Module):
 
         assert D % heads == 0, f"feature dim {D} must be divisible by heads {heads}"
         E = int(self.num_edges)
-        sigma = self.edges_logsigma.exp()[:E]
-        edges = self.edges_mu[:E] + sigma * torch.randn_like(sigma)
+        if self.training:
+            sigma = self.edges_logsigma.exp()[:E]
+            edges = self.edges_mu[:E] + sigma * torch.randn_like(sigma)
+        else:
+            edges = self.edges_mu[:E].clone()
 
         H = None
         H_raw = None

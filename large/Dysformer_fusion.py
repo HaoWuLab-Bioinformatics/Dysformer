@@ -142,6 +142,32 @@ def _coalesce(H: torch.Tensor) -> torch.Tensor:
     return H.coalesce() if H.is_sparse else H.to_sparse_coo().coalesce()
 
 
+def tangent_hyperbolic_distance(a: torch.Tensor, b: torch.Tensor, curvature: torch.Tensor) -> torch.Tensor:
+    """Pairwise geodesic distance after expmap0 without clipping ball radii."""
+    root_c = curvature.sqrt()
+    norm_a, norm_b = a.norm(dim=-1), b.norm(dim=-1)
+    radius_a, radius_b = 2 * root_c * norm_a, 2 * root_c * norm_b
+    unit_a = F.normalize(a, dim=-1)
+    unit_b = F.normalize(b, dim=-1)
+    angle = (1 - unit_a @ unit_b.T).clamp(0.0, 2.0)
+    # Dot-product cancellation is amplified exponentially near coincident rays.
+    rows, cols = torch.where(angle < 1e-5)
+    for start in range(0, rows.numel(), 16384):
+        i, j = rows[start:start + 16384], cols[start:start + 16384]
+        angle[i, j] = (unit_a[i] - unit_b[j]).square().sum(dim=1) * 0.5
+
+    def log_sinh(z):
+        return z + (-torch.expm1(-2 * z)).log() - math.log(2)
+
+    radial = 2 * log_sinh((radius_a[:, None] - radius_b).abs() * 0.5)
+    angular = log_sinh(radius_a)[:, None] + log_sinh(radius_b) + (angle * 0.5).log()
+    log_half_sinh = 0.5 * torch.logaddexp(radial, angular)
+    # asinh(exp(u)) = log(exp(u) + sqrt(1 + exp(2u))).
+    half_dist = torch.logaddexp(log_half_sinh,
+                                0.5 * torch.logaddexp(2 * log_half_sinh, torch.zeros_like(log_half_sinh)))
+    return 2 * half_dist / root_c
+
+
 def _sparse_degrees(H: torch.Tensor, eps: float = 1e-9) -> Tuple[torch.Tensor, torch.Tensor]:
     H = _coalesce(H)
     rows, cols = H.indices()
@@ -303,6 +329,25 @@ class PoincareMath:
         diff_norm = torch.sqrt((diff * diff).sum(dim=-1).clamp_min(self.eps))
         arg = torch.clamp(sqrt_c * diff_norm, min=0.0, max=1.0 - self.eps)
         return 2.0 * torch.atanh(arg) / sqrt_c
+
+    def bound_tangent(self, v: torch.Tensor, r_max: float = 2.0) -> torch.Tensor:
+        if r_max <= 0.0:
+            return v
+        norm = torch.sqrt((v * v).sum(dim=-1, keepdim=True).clamp_min(self.eps))
+        return v * (r_max * torch.tanh(norm / r_max) / norm)
+
+    def expmap0_bounded(self, v: torch.Tensor, r_max: float = 2.0) -> torch.Tensor:
+        return self.expmap0(self.bound_tangent(v, r_max=r_max))
+
+    def dist_closed_form(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        c = self._c_like(x)
+        sqrt_c = torch.sqrt(torch.clamp(c, min=self.eps))
+        x2 = (x * x).sum(dim=-1)
+        y2 = (y * y).sum(dim=-1)
+        diff2 = ((x - y) ** 2).sum(dim=-1).clamp_min(0.0)
+        denom = (1.0 - c * x2).clamp_min(1e-3) * (1.0 - c * y2).clamp_min(1e-3)
+        cosh_d = 1.0 + (2.0 * c * diff2) / denom
+        return AcoshSafe.apply(cosh_d, self.eps) / sqrt_c
 
 
 class SaturationGate(nn.Module):
@@ -470,7 +515,8 @@ class HConstructorHDPC(nn.Module):
         tQ, sQ = Ql[..., :1], Ql[..., 1:]
         tK, sK = Kl[..., :1], Kl[..., 1:]
         lor = -torch.matmul(tQ, tK.transpose(-1, -2)) + torch.matmul(sQ, sK.transpose(-1, -2))
-        cosh_d = torch.clamp(-lor / max(float(k), self.eps), min=1.0 + self.eps)
+        radius_sq = k.clamp_min(self.eps) if isinstance(k, torch.Tensor) else max(k, self.eps)
+        cosh_d = torch.clamp(-lor / radius_sq, min=1.0 + self.eps)
         d = AcoshSafe.apply(cosh_d, self.eps)
         return -(d ** 2)
 
@@ -551,6 +597,8 @@ class HConstructorHDPC(nn.Module):
             return (1.0 - A1 @ B1.transpose(0, 1)).clamp_min(0.0)
         if metric == "hyperbolic":
             return self.pmath.dist(A.float().unsqueeze(1), B.float().unsqueeze(0))
+        if metric == "hyperbolic-tangent":
+            return tangent_hyperbolic_distance(A, B, self.pmath._c_like(A))
         # Euclidean default.
         return torch.cdist(A.float(), B.float(), p=2)
 
@@ -658,7 +706,8 @@ class HConstructorHDPC(nn.Module):
         E = int(center_idx.numel())
         device = dpc_x.device
         metric = str(_get(args, "hdpc_metric", "hyperbolic")).lower()
-        assign_topk = max(1, int(_get(args, "hdpc_assign_topk", 1)))
+        raw_topk = _get(args, "hdpc_assign_topk", None)
+        assign_topk = max(1, int(1 if raw_topk is None else raw_topk))
         assign_topk = min(assign_topk, E)
         chunk = int(_get(args, "hdpc_assign_chunk_size", 32768))
         tau = float(_get(args, "hdpc_assign_tau", 1.0))
@@ -723,6 +772,9 @@ class HConstructorHDPC(nn.Module):
     def _prepare_dpc_space(self, x: torch.Tensor, k_curv: torch.Tensor, args: Any) -> torch.Tensor:
         metric = str(_get(args, "hdpc_metric", "hyperbolic")).lower()
         z = self.ve_q(x)
+        if metric == "hyperbolic-tangent":
+            self.pmath.set_c(k_curv.detach())
+            return z.detach()
         if metric == "hyperbolic":
             self.pmath.set_c(k_curv.detach())
             return self.pmath.expmap0(z).detach()
@@ -730,7 +782,95 @@ class HConstructorHDPC(nn.Module):
             return F.normalize(z, p=2, dim=-1).detach()
         return z.detach()
 
-    def forward(self, inputs: torch.Tensor, args: Any, return_node_feat: bool = False):
+    def _prepare_dpc_space_diff(self, x: torch.Tensor, k_curv: torch.Tensor, args: Any) -> torch.Tensor:
+        """Differentiable H-DPC feature embedding for Soft-TopK-Diff (preserves autograd to ve_q and curvature k)."""
+        metric = str(_get(args, "hdpc_metric", "hyperbolic")).lower()
+        r_max = float(_get(args, "bounded_radius", 2.0))
+        z = self.ve_q(x)
+        if metric == "hyperbolic-tangent":
+            self.pmath.set_c(k_curv)
+            return self.pmath.bound_tangent(z, r_max=r_max)
+        if metric == "hyperbolic":
+            self.pmath.set_c(k_curv)
+            return self.pmath.expmap0_bounded(z, r_max=r_max)
+        if metric == "cosine" or bool(_get(args, "hdpc_l2_normalize", True)):
+            return F.normalize(z, p=2, dim=-1)
+        return self.pmath.bound_tangent(z, r_max=r_max)
+
+    def _build_hdpc_incidence_diff(
+        self,
+        dpc_x: torch.Tensor,
+        center_idx: torch.Tensor,
+        args: Any,
+        out_dtype: torch.dtype,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Differentiable sparse Soft-TopK-Diff H-DPC incidence construction.
+        Candidate top-K center indices are selected under no_grad; node-to-center
+        distances and softmax assignment weights remain differentiable w.r.t.
+        ve_q, curvature k, beta, and gamma.
+        """
+        N = dpc_x.size(0)
+        E = int(center_idx.numel())
+        device = dpc_x.device
+        metric = str(_get(args, "hdpc_metric", "hyperbolic")).lower()
+        raw_topk = _get(args, "hdpc_assign_topk", None)
+        assign_topk = max(2, int(4 if raw_topk is None else raw_topk))
+        assign_topk = min(assign_topk, E)
+        chunk = int(_get(args, "hdpc_assign_chunk_size", 8192))
+        tau = float(_get(args, "hdpc_assign_tau", 1.0))
+
+        centers_det = dpc_x[center_idx].detach()
+        cols_list: List[torch.Tensor] = []
+        with torch.no_grad():
+            for st in range(0, N, max(1, chunk)):
+                ed = min(st + max(1, chunk), N)
+                dist_blk = self._distance(dpc_x[st:ed].detach(), centers_det, metric=metric)
+                _, cols_blk = torch.topk(dist_blk, k=assign_topk, dim=1, largest=False)
+                cols_list.append(cols_blk)
+        cols_all = torch.cat(cols_list, dim=0)  # [N, K]
+
+        centers = dpc_x[center_idx]
+        vals_all: List[torch.Tensor] = []
+        raw_all: List[torch.Tensor] = []
+        for st in range(0, N, max(1, chunk)):
+            ed = min(st + max(1, chunk), N)
+            sub_cols = cols_all[st:ed]           # [B, K]
+            c_sub = centers[sub_cols]            # [B, K, D]
+            x_sub = dpc_x[st:ed].unsqueeze(1)    # [B, 1, D]
+            if metric == "hyperbolic":
+                dist_k = self.pmath.dist_closed_form(x_sub.float(), c_sub.float())
+            elif metric == "hyperbolic-tangent":
+                dist_k = self.pmath.dist_closed_form(
+                    self.pmath.expmap0(x_sub.float()), self.pmath.expmap0(c_sub.float())
+                )
+            elif metric == "cosine":
+                x_n = F.normalize(x_sub.float(), p=2, dim=-1)
+                c_n = F.normalize(c_sub.float(), p=2, dim=-1)
+                dist_k = (1.0 - (x_n * c_n).sum(dim=-1)).clamp_min(0.0)
+            else:
+                dist_k = torch.sqrt(((x_sub.float() - c_sub.float()) ** 2).sum(dim=-1).clamp_min(self.eps))
+
+            raw_k = -self.beta.abs().float() * dist_k + self.gamma.float()
+            if bool(_get(args, "hdpc_use_saturation_gate", False)):
+                vals_k = self.sat_gate(raw_k).to(out_dtype)
+                vals_k = vals_k / (vals_k.sum(dim=1, keepdim=True) + 1e-9)
+            else:
+                vals_k = F.softmax(raw_k / max(tau, self.eps), dim=1).to(out_dtype)
+            vals_all.append(vals_k)
+            raw_all.append(raw_k.to(out_dtype))
+
+        rows_cat = torch.arange(N, device=device, dtype=torch.long).unsqueeze(1).expand(N, assign_topk).reshape(-1)
+        cols_cat = cols_all.reshape(-1).long()
+        vals_cat = torch.cat(vals_all, dim=0).reshape(-1)
+        raw_cat = torch.cat(raw_all, dim=0).reshape(-1)
+        indices = torch.stack([rows_cat, cols_cat], dim=0)
+        H = torch.sparse_coo_tensor(indices, vals_cat, size=(N, E), device=device, dtype=out_dtype).coalesce()
+        H_raw = torch.sparse_coo_tensor(indices, raw_cat, size=(N, E), device=device, dtype=out_dtype).coalesce()
+        return H, H_raw
+
+    def forward(self, inputs: torch.Tensor, args: Any, return_node_feat: bool = False, *,
+                fixed_incidence=None, reuse_incidence: bool = False, incidence_transform=None):
         original_shape = None
         if inputs.dim() == 3:
             original_shape = inputs.shape[:-1]
@@ -749,16 +889,18 @@ class HConstructorHDPC(nn.Module):
         order = int(_get(args, "wavelet_order", 2))
         iters = int(_get(args, "ss_iters", self.iters))
 
-        k_curv = self._positive_k()
+        fixed_curvature = _get(args, "ss_fixed_curvature", None)
+        use_soft_topk_diff = bool(int(_get(args, "soft_topk_diff", 0)))
+        k_curv = self._positive_k() if fixed_curvature is None else x.new_tensor(float(fixed_curvature))
         k_val = float(k_curv.detach().item())
-        self.pmath.set_c(k_curv.detach())
+        self.pmath.set_c(k_curv if use_soft_topk_diff else k_curv.detach())
 
         H: Optional[torch.Tensor] = None
         H_raw: Optional[torch.Tensor] = None
         edges: Optional[torch.Tensor] = None
         x_out = x
 
-        for _ in range(max(1, iters)):
+        for step in range(max(1, iters)):
             # 1) Large-scale node self-attention: linear focused attention.
             Qv = self._split_heads(self.v_q(x_out), heads)
             Kv = self._split_heads(self.v_k(x_out), heads)
@@ -768,10 +910,25 @@ class HConstructorHDPC(nn.Module):
             ) + x_out
 
             # 2) H-DPC construction in hyperbolic / normalized feature space.
-            dpc_x = self._prepare_dpc_space(x_sa, k_curv=k_curv, args=args)
-            center_idx = self._select_dpc_centers(dpc_x, args=args)
-            self._last_center_idx = center_idx.detach()
-            H, H_raw = self._build_hdpc_incidence(dpc_x, center_idx, args=args, out_dtype=x_sa.dtype)
+            if fixed_incidence is None:
+                if use_soft_topk_diff:
+                    dpc_x = self._prepare_dpc_space_diff(x_sa, k_curv=k_curv, args=args)
+                    with torch.no_grad():
+                        center_idx = self._select_dpc_centers(dpc_x.detach(), args=args)
+                        self._last_center_idx = center_idx.detach()
+                    H, H_raw = self._build_hdpc_incidence_diff(dpc_x, center_idx, args=args, out_dtype=x_sa.dtype)
+                else:
+                    with torch.no_grad():
+                        dpc_x = self._prepare_dpc_space(x_sa, k_curv=k_curv, args=args)
+                        center_idx = self._select_dpc_centers(dpc_x, args=args)
+                        self._last_center_idx = center_idx.detach()
+                        H, H_raw = self._build_hdpc_incidence(dpc_x, center_idx, args=args, out_dtype=x_sa.dtype)
+            else:
+                H, H_raw = fixed_incidence
+            if incidence_transform is not None:
+                H, H_raw = incidence_transform(step, H, H_raw)
+            if reuse_incidence and fixed_incidence is None:
+                fixed_incidence = H, H_raw
 
             # 2.5) V -> E aggregation: DPC cluster means + learnable seed.
             edges_from_v = _sparse_col_mean(H, x_sa, eps=self.eps)
@@ -785,7 +942,14 @@ class HConstructorHDPC(nn.Module):
             Qe = self._split_heads(self.e_q(norm_edges), e_heads)
             Ke = self._split_heads(self.e_k(norm_edges), e_heads)
             Ve = self._split_heads(self.e_v(norm_edges), e_heads)
-            if bool(_get(args, "edge_linear_attention", True)):
+            if bool(_get(args, "ss_curvature_experiment", False)):
+                if use_h_edge:
+                    radius_sq = k_curv.reciprocal()
+                    scores = radius_sq * self.hyperbolic_score(Qe, Ke, radius_sq)
+                else:
+                    scores = -torch.cdist(Qe, Ke).square()
+                E_self = self._merge_heads(torch.softmax(scores / math.sqrt(Qe.size(-1)), dim=-1) @ Ve)
+            elif bool(_get(args, "edge_linear_attention", True)):
                 E_self = self._merge_heads(self._linear_focus_attention_2d(Qe, Ke, Ve, power_k=power_k))
             else:
                 E_self = self._merge_heads(
@@ -800,28 +964,47 @@ class HConstructorHDPC(nn.Module):
                 )
             edges = self.norm_e(self.edge_update(torch.cat([edges_from_v, E_self], dim=-1)) + edges)
 
-            # 4) E -> V spatial stream.
-            Hn = _degree_norm_incidence(H, eps=self.eps)
-            x_spatial = torch.sparse.mm(Hn, edges)
+            # 4-6) E -> V spatial stream, sparse HGWT spectral streams, and gated fusion.
+            if use_soft_topk_diff:
+                if bool(_get(args, "ss_spectral", True)):
+                    e_spectral = _heat_wavelet_sparse(
+                        H.transpose(0, 1).coalesce(), edges, scales=scales, order=order, eps=self.eps
+                    )
+                    e_fused = self.ggu_edge(edges, e_spectral)
+                    edges = self.norm_e(e_fused + edges)
+                Hn = _degree_norm_incidence(H, eps=self.eps)
+                x_spatial = torch.sparse.mm(Hn, edges)
+                if bool(_get(args, "ss_spectral", True)):
+                    x_spectral = _heat_wavelet_sparse(H, x_sa, scales=scales, order=order, eps=self.eps)
+                else:
+                    x_spectral = torch.zeros_like(x_spatial)
+                x_fused = self.ggu(x_spatial, x_spectral)
+                x_out = self.norm_x(self.nodes_fuse(x_fused) + x_sa)
+            else:
+                # Original Hard-StopGrad execution order (unchanged)
+                Hn = _degree_norm_incidence(H, eps=self.eps)
+                x_spatial = torch.sparse.mm(Hn, edges)
 
-            # 5) Sparse HGWT spectral streams, no dense Av/Ae.
-            x_spectral = _heat_wavelet_sparse(H, x_sa, scales=scales, order=order, eps=self.eps)
-            e_spectral = _heat_wavelet_sparse(H.transpose(0, 1).coalesce(), edges, scales=scales, order=order, eps=self.eps)
+                if bool(_get(args, "ss_spectral", True)):
+                    x_spectral = _heat_wavelet_sparse(H, x_sa, scales=scales, order=order, eps=self.eps)
+                    e_spectral = _heat_wavelet_sparse(
+                        H.transpose(0, 1).coalesce(), edges, scales=scales, order=order, eps=self.eps
+                    )
+                else:
+                    x_spectral = torch.zeros_like(x_spatial)
+                    e_spectral = torch.zeros_like(edges)
 
-            # 6) Fusion.
-            x_fused = self.ggu(x_spatial, x_spectral)
-            x_out = self.norm_x(self.nodes_fuse(x_fused) + x_sa)
-            #edges = self.norm_e(edges + e_spectral)
-            # 将空间流 edges 与 频谱流 e_spectral 门控融合
-            e_fused = self.ggu_edge(edges, e_spectral)
-            # 加上残差并 LayerNorm
-            edges = self.norm_e(e_fused + edges)
+                x_fused = self.ggu(x_spatial, x_spectral)
+                x_out = self.norm_x(self.nodes_fuse(x_fused) + x_sa)
+                e_fused = self.ggu_edge(edges, e_spectral)
+                edges = self.norm_e(e_fused + edges)
             # 7) Dynamic edge-number adjustment kept from Fusion.
-            with torch.no_grad():
-                _, De = _sparse_degrees(H, eps=self.eps)
-                empty = (De <= self.eps * 10).sum().float()
-                s_level = 1.0 - empty / max(float(De.numel()), 1.0)
-                self._adjust_edges(float(s_level), args)
+            if bool(_get(args, "use_dynamic", True)):
+                with torch.no_grad():
+                    _, De = _sparse_degrees(H, eps=self.eps)
+                    empty = (De <= self.eps * 10).sum().float()
+                    s_level = 1.0 - empty / max(float(De.numel()), 1.0)
+                    self._adjust_edges(float(s_level), args)
 
         assert edges is not None and H is not None and H_raw is not None
 
@@ -1192,7 +1375,7 @@ class Dysformer(nn.Module):
                             int(_get(args, "ss_hidden_dim", self.hidden_channels)),
                         ),
                         learnable_k=True,
-                        k_init=float(_get(args, "k_hidden", 1.0)),
+                        k_init=float(_get(args, "ss_k_init", _get(args, "k_hidden", 1.0))),
                         act=str(_get(args, "ss_act", "gelu")),
                         adj_cache=False,
                         sat_beta=float(_get(args, "sat_beta", 5.0)),
@@ -1262,7 +1445,8 @@ class Dysformer(nn.Module):
             return y.view(*shp, y.size(-1))
         return decoder(x_hyp)
 
-    def forward(self, dataset: Any, edge_index: Optional[torch.Tensor] = None, *, epoch: int = 0):
+    def forward(self, dataset: Any, edge_index: Optional[torch.Tensor] = None, *, epoch: int = 0,
+                fixed_incidence=None, incidence_transform=None, initial_incidence=None):
         """
         Compatible forwards:
 
@@ -1287,8 +1471,20 @@ class Dysformer(nn.Module):
         H_raw_list: List[torch.Tensor] = []
 
         if self.use_dhyper and len(self.ss_blocks) > 0:
+            reuse_incidence = bool(_get(self.args, "ss_reuse_incidence", False))
             for i, block in enumerate(self.ss_blocks):
-                x_ss, _, H, H_raw = block(x_euc, self.args, return_node_feat=True)
+                transform = None
+                if incidence_transform is not None:
+                    def transform(step, H, H_raw):
+                        return incidence_transform(i, step, H, H_raw)
+                x_ss, _, H, H_raw = block(
+                    x_euc, self.args, return_node_feat=True,
+                    fixed_incidence=initial_incidence if i == 0 and initial_incidence is not None else fixed_incidence,
+                    reuse_incidence=reuse_incidence,
+                    incidence_transform=transform,
+                )
+                if reuse_incidence and fixed_incidence is None:
+                    fixed_incidence = H, H_raw
                 alpha = torch.sigmoid(self._w_dh_logits[i])
                 x_euc = (1.0 - alpha) * x_euc + alpha * x_ss
                 H_list.append(H)

@@ -39,7 +39,9 @@ def parser_add_main_args(parser):
     parser.add_argument('--metric', type=str, default='acc', choices=['acc', 'rocauc', 'f1'],
                         help='Evaluation metric (default: acc)')
 
-    parser.add_argument('--use_graph', type=int, choices=[0, 1], help='Use input graph (0: False, 1: True)')
+    # Optional auxiliary pairwise graph branch (disabled by default in core graph-free Dysformer)
+    parser.add_argument('--use_graph', type=int, choices=[0, 1], default=0,
+                        help='Enable optional auxiliary pairwise graph branch (0: core graph-free Dysformer default; 1: auxiliary GraphConv branch)')
     parser.add_argument('--aggregate', type=str, default='add', help='Aggregate type: add or cat (default: add)')
     parser.add_argument('--graph_weight', type=float, default=0.8, help='Weight for the graph (default: 0.8)')
     parser.add_argument('--gnn_use_bn', type=int, choices=[0, 1],
@@ -132,3 +134,9 @@ def parser_add_main_args(parser):
     parser.add_argument('--adjust_freq', type=int, default=10, help='每多少次 forward 调整一次 self.num_edges (0 表示不调)   ')
     parser.add_argument('--chunk_size', type=int, default=5000000, help='   ')
     parser.add_argument('--iters', type=int, default=1, help='   ')
+    parser.add_argument('--soft_topk_diff', type=int, choices=[0, 1], default=0,
+                        help='Enable differentiable sparse Soft-TopK-Diff H-DPC assignment (0: Hard-StopGrad, 1: Soft-TopK-Diff)')
+    parser.add_argument('--hdpc_assign_topk', type=int, default=None,
+                        help='Nearest H-DPC centers per node (defaults to 1 for Hard-StopGrad, 4 for Soft-TopK-Diff)')
+    parser.add_argument('--hdpc_assign_tau', type=float, default=1.0,
+                        help='Softmax temperature for Soft-TopK-Diff H-DPC assignment weights (default: 1.0)')

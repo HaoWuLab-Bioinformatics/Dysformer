@@ -1,0 +1,11 @@
+experiment: q4
+script: experiments/exp_q4_hyperedge_semantics_10seed.py
+description: "Supplementary Fig. 3: 10-seed graph-free unseen higher-order hyperedge recovery and clustering controls"
+domains: ["cocitation/cora", "coauthorship/cora"]
+seeds: [42, 100, 2024, 3407, 777, 1, 7, 13, 99, 2025]
+hyperedge_split: [0.60, 0.20, 0.20]
+use_graph: 0
+struct_weights: [0.0]
+num_edges: 128
+assign_topk: 4
+epochs: 200

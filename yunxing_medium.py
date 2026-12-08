@@ -1,17 +1,33 @@
+import os
 import subprocess
-import os
-CUDA_LAUNCH_BLOCKING=1
-import os
+import sys
+
 os.environ["OPENBLAS_NUM_THREADS"] = "2"
 
 
+def _resolve_data_dir(repo_root: str) -> str:
+    env = os.environ.get("DYSFORMER_DATA_DIR")
+    if env and os.path.isdir(env):
+        return env
+    for cand in (
+        os.path.join(repo_root, "data"),
+        os.path.abspath(os.path.join(repo_root, "..", "..", "02_数据集_Datasets")),
+    ):
+        if os.path.isdir(cand):
+            return cand
+    return os.path.join(repo_root, "data")
+
 
 def run_experiment():
-    # 显式指定 Conda 解释器
-    python_executable = "/home/user012/anaconda3/envs/pytorch/bin/python3.9"
+    repo_root = os.path.dirname(os.path.abspath(__file__))
+    python_executable = sys.executable
+    workdir = os.path.join(repo_root, "medium")
+    data_dir = _resolve_data_dir(repo_root)
+    os.chdir(workdir)
 
-    # 设置工作目录到 medium
-    os.chdir("/home/user012/experments/Desktop/pythonProjectexperments/Dysformer/medium")
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["DYSFORMER_DATA_DIR"] = data_dir
 
     command = [
         python_executable, "main_new2.py",
@@ -20,10 +36,11 @@ def run_experiment():
         "--lr", "0.001",
         "--epochs", "500",
         "--use_dhyper", "1",
-        "--dh_weight", "0.",
+        "--dh_weight", "0.1",
         "--weight_decay", "0.005",
         "--hidden_channels", "256",
-        "--use_graph", "1",
+        # use_graph: 可选辅助成对图分支（0 = 默认无成对图核心 Dysformer；1 = 开启辅助 GraphConv 图分支）
+        "--use_graph", "0",
         "--gnn_dropout", "0.5",
         "--gnn_use_bn", "0",
         "--gnn_num_layers", "3",
@@ -33,40 +50,37 @@ def run_experiment():
         "--trans_use_bn", "0",
         "--graph_weight", "0.5",
         "--trans_dropout", "0.5",
-        "--device", "0",  # 使用GPU 1
-        "--runs", "1",  # 只进行一次实验
-        "--power_k", "2.0",  # power_k 设置为 2.0
-
-        "--decoder_type", "hyp",  # 解码器使用 hyp
-        "--k_in", "1.0",  # 输入层的曲率为 1.0
-        "--k_out", "3.0",  # 输出层的曲率为 2.0
-        "--data_dir", "../data",  # 数据集所在路径
-        "--decoder_type", "hyp",  # 解码器类型使用 hyp
-        "--sub_dataset", "gcn_data",  # 子数据集选择 gcn_data
-
-        "--protocol", "semi",  # 使用 semi 监督协议
-        "--rand_split", "1",  # 不使用随机分割
-        "--display_step", "1",  # 每50步输出一次信息
-        "--k_e", "10",  # 每个节点保留多少条强超边连接
-
-        "--optimizer_type", "adam",  # 使用 Adam 优化器
-        "--hyp_optimizer_type", "radam",  # 使用 RAdam 优化器
-        "--patience", "100",  # 早停的耐心度
-
+        "--device", "0",
+        "--runs", "1",
+        "--power_k", "2.0",
+        "--decoder_type", "hyp",
+        "--k_in", "1.0",
+        "--k_out", "3.0",
+        "--data_dir", data_dir,
+        "--sub_dataset", "gcn_data",
+        "--protocol", "semi",
+        "--rand_split", "1",
+        "--display_step", "1",
+        "--k_e", "10",
+        "--optimizer_type", "adam",
+        "--hyp_optimizer_type", "radam",
+        "--patience", "100",
     ]
 
-    # 运行 main.py，实时读取输出
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
 
-    # 逐行打印输出，避免缓存
     for line in process.stdout:
-        print(line, end="")  # 让输出实时刷新
-    for line in process.stderr:
-        print(line, end="")  # 也打印错误信息
+        print(line, end="")
 
-    process.stdout.close()
-    process.stderr.close()
-    process.wait()  # 等待进程结束
+    ret = process.wait()
+    print(f"[DONE] child exit code = {ret}")
 
 
 if __name__ == "__main__":

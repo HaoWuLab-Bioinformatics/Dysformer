@@ -1,0 +1,9 @@
+experiment: q6
+script: experiments/exp_q6_arxiv_hdpc_gradients.py
+description: "Supplementary Fig. 7: Large-scale H-DPC gradient audit (Hard-StopGrad vs Soft-TopK-Diff) on ogbn-arxiv"
+dataset: ogbn-arxiv
+split: [0.50, 0.25, 0.25]
+seeds: [42, 100, 2024, 3407, 777]
+variants: ["hard-stopgrad", "soft-topk-diff"]
+hdpc_assign_topk: 4
+epochs: 500

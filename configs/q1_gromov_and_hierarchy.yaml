@@ -1,0 +1,11 @@
+experiment: q1
+script: experiments/exp_q1_gromov_and_hierarchy.py
+description: "Supplementary Fig. 2: Empirical Gromov delta-hyperbolicity and synthetic hierarchical tree scaling"
+seeds: [42, 100, 2024, 3407, 777]
+epochs: 200
+gromov_sample_nodes: 250
+tree_regimes:
+  - {depth: 2, num_classes: 4, feat_noise: 0.35, edge_corrupt: 0.30}
+  - {depth: 4, num_classes: 16, feat_noise: 0.35, edge_corrupt: 0.30}
+  - {depth: 5, num_classes: 32, feat_noise: 0.35, edge_corrupt: 0.30}
+  - {depth: 4, num_classes: 16, feat_noise: 0.65, edge_corrupt: 0.60}

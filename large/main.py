@@ -12,7 +12,10 @@ import torch.nn.functional as F
 from torch_geometric.utils import to_undirected, remove_self_loops, add_self_loops
 from torch_scatter import scatter
 
-import wandb
+try:
+    import wandb
+except ImportError:
+    wandb = None
 
 from logger import Logger
 from dataset import load_dataset

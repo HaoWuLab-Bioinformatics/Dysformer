@@ -365,27 +365,3 @@ def save_result(args, results):
                 f"{args.hidden_channels}: "
                 f"{results.mean():.2f} ± {results.std():.2f}\n"
             )
-def save_to_excel(self, file_path):
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    columns = [
-        'run',
-        'val/loss', 'val/acc', 'val/f1', 'val/precision', 'val/recall',
-        'test/loss', 'test/acc', 'test/f1', 'test/precision', 'test/recall'
-    ]
-    rows = []
-
-    for run_id, r in enumerate(self.results):
-        r = torch.tensor(r)
-        best_ep = r[:, 6].argmax()  # 基于 test_acc 最大
-        row = [run_id] + r[best_ep].tolist()
-        rows.append(row)
-
-    df = pd.DataFrame(rows, columns=columns)
-
-    # 若已存在则追加
-    if os.path.exists(file_path):
-        old_df = pd.read_excel(file_path)
-        df = pd.concat([old_df, df], ignore_index=True)
-
-    df.to_excel(file_path, index=False)
-    print(f'✅ Excel 已保存: {file_path}')

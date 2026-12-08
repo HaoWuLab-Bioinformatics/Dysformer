@@ -9,8 +9,10 @@ from sklearn.preprocessing import StandardScaler, LabelEncoder
 from sklearn.neighbors import kneighbors_graph
 import torch
 import torch_geometric.transforms as T
-DATAPATH = '../data/'
-DATA_ROOT = "../data/zijian"
+DATAPATH = os.environ.get('DYSFORMER_DATA_DIR', os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '02_数据集_Datasets'))) + os.sep
+if not os.path.isdir(DATAPATH):
+    DATAPATH = '../data/'
+DATA_ROOT = os.path.join(DATAPATH, 'zijian')
 class NCDataset(object):
     def __init__(self, name, root=f'{DATAPATH}'):
         """

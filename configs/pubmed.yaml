@@ -1,0 +1,36 @@
+# PubMed benchmark configuration (random 50/25/25 stratified split)
+dataset: pubmed
+split_mode: random_50_25_25
+constructor: dense
+hidden_channels: 256
+num_edges: 32
+ss_layers: 1
+ss_iters: 1
+k_e: 10
+attn_heads: 4
+bounded_radius: 2.0
+dh_weight: 0.05
+use_graph: 0  # Optional auxiliary pairwise graph branch (0 = core graph-free Dysformer default; 1 = auxiliary GraphConv branch)
+graph_weight: 0.5
+gnn_dropout: 0.5
+gnn_use_bn: 0
+gnn_num_layers: 2
+gnn_use_init: 0
+gnn_use_weight: 0
+gnn_use_residual: 1
+gnn_use_act: 1
+trans_num_layers: 1
+trans_num_heads: 1
+trans_use_residual: 1
+trans_use_bn: 0
+trans_dropout: 0.5
+power_k: 2.0
+k_in: 1.0
+k_hidden: 1.0
+k_out: 3.0
+c_max: 20.0
+lr: 0.001
+hyp_lr: 0.01
+weight_decay: 0.005
+epochs: 400
+patience: 100
