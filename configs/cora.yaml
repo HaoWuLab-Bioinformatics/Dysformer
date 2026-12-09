@@ -9,7 +9,6 @@ k_e: 10
 attn_heads: 4
 bounded_radius: 2.0
 dh_weight: 0.05
-use_graph: 0  # Optional auxiliary pairwise graph branch (0 = core graph-free Dysformer default; 1 = auxiliary GraphConv branch)
 graph_weight: 0.5
 gnn_dropout: 0.5
 gnn_use_bn: 0

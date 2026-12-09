@@ -1352,7 +1352,7 @@ class Dysformer(nn.Module):
         self.hidden_channels = args.hidden_channels
         self.out_channels = args.out_channels
 
-        self.use_graph = bool(getattr(args, "use_graph", False))
+        self.use_graph = bool(getattr(args, "use_graph", True))
         self.use_dhyper = bool(getattr(args, "use_dhyper", True))
         self.ss_layers = int(getattr(args, "ss_layers", 1))
 

@@ -4,8 +4,8 @@ import sys
 
 # Soft-TopK-Diff 开关：False = 原版 Hard-StopGrad H-DPC；True = 开启可微稀疏 Soft-TopK-Diff H-DPC（K=4）
 USE_SOFT_TOPK_DIFF = False
-# use_graph 开关：可选辅助成对图分支（False/0 = 默认无成对图核心 Dysformer；True/1 = 开启辅助 GraphConv 图分支）
-USE_AUX_GRAPH = False
+# use_graph 开关：辅助成对图分支（True/1 = 默认开启辅助 GraphConv 图分支；False/0 = 关闭辅助图分支）
+USE_AUX_GRAPH = True
 
 
 def _resolve_data_dir(repo_root: str) -> str:
@@ -47,7 +47,7 @@ def run_experiment():
         "--gnn_use_residual", "1",
         "--hidden_channels", "256",
         "--epochs", "5000",
-        # use_graph: 可选辅助成对图分支（0 = 默认无成对图核心 Dysformer；1 = 开启辅助 GraphConv 图分支）
+        # use_graph: 辅助成对图分支（1 = 默认开启辅助 GraphConv 图分支；0 = 关闭辅助图分支）
         "--use_graph", "1" if USE_AUX_GRAPH else "0",
         "--gnn_dropout", "0.5",
         "--gnn_use_bn", "1",

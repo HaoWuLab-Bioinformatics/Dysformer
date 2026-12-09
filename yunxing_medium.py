@@ -4,6 +4,9 @@ import sys
 
 os.environ["OPENBLAS_NUM_THREADS"] = "2"
 
+# use_graph 开关：辅助成对图分支（True/1 = 默认开启辅助 GraphConv 图分支；False/0 = 关闭辅助图分支）
+USE_AUX_GRAPH = True
+
 
 def _resolve_data_dir(repo_root: str) -> str:
     env = os.environ.get("DYSFORMER_DATA_DIR")
@@ -39,8 +42,8 @@ def run_experiment():
         "--dh_weight", "0.1",
         "--weight_decay", "0.005",
         "--hidden_channels", "256",
-        # use_graph: 可选辅助成对图分支（0 = 默认无成对图核心 Dysformer；1 = 开启辅助 GraphConv 图分支）
-        "--use_graph", "0",
+        # use_graph: 辅助成对图分支（1 = 默认开启辅助 GraphConv 图分支；0 = 关闭辅助图分支）
+        "--use_graph", "1" if USE_AUX_GRAPH else "0",
         "--gnn_dropout", "0.5",
         "--gnn_use_bn", "0",
         "--gnn_num_layers", "3",

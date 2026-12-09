@@ -38,9 +38,9 @@ def parser_add_main_args(parser):
     parser.add_argument('--method', type=str, default='gcn')
     parser.add_argument('--hidden_channels', type=int, default=32)
 
-    # Optional auxiliary pairwise graph branch (disabled by default in core graph-free Dysformer)
-    parser.add_argument('--use_graph', type=int, choices=[0, 1], default=0,
-                        help='Enable optional auxiliary pairwise graph branch (0: core graph-free Dysformer default; 1: auxiliary GraphConv branch)')
+    # Auxiliary pairwise graph branch (enabled by default; set 0 to disable)
+    parser.add_argument('--use_graph', type=int, choices=[0, 1], default=1,
+                        help='Enable auxiliary pairwise graph (GraphConv) branch (default: 1; set 0 to disable)')
     parser.add_argument('--graph_weight', type=float, default=0.5, help='weight for graph encoder')
     parser.add_argument('--gnn_use_bn', type=int, default=1, help='use batchnorm for each GNN layer or not')
     parser.add_argument('--gnn_use_residual', type=int, default=1, help='use residual link for each GNN layer or not')

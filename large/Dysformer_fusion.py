@@ -1355,7 +1355,7 @@ class Dysformer(nn.Module):
         if self.out_channels <= 0:
             raise ValueError("args.out_channels or args.n_classes must be set.")
 
-        self.use_graph = bool(_get(args, "use_graph", False))
+        self.use_graph = bool(_get(args, "use_graph", True))
         self.use_dhyper = bool(_get(args, "use_dhyper", True))
         self.ss_layers = int(_get(args, "ss_layers", 1))
 
